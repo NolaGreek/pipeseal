@@ -1,5 +1,5 @@
 # pipeseal
-
+[![CI](https://github.com/NolaGreek/pipeseal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NolaGreek/pipeseal/actions/workflows/ci.yml)
 A strict Python-syntax DSL that compiles an entire ML inference pipeline
 (raw input -> preprocessing -> ONNX model -> postprocessing -> typed output)
 into zero-skew Rust + Burn 0.22 artifacts.
