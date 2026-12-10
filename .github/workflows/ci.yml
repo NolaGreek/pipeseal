@@ -46,10 +46,11 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - name: Install Python and Wasm toolchain
+      - name: Install Python, Node, and Wasm toolchain
         run: |
           python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
-          python3 -m pip install "pillow<13" numpy onnx maturin
+          python3 -m pip install "pillow<13" numpy onnx onnxruntime maturin
+          npm install --no-save onnxruntime-web
           cargo install wasm-pack
       - name: Export ONNX and golden fixtures
         run: python3 scripts/export_and_golden.py
@@ -62,3 +63,5 @@ jobs:
           (cd out/bindings/wasm && wasm-pack build --release --target nodejs)
       - name: Run zero-placeholder cross-target and golden parity checks
         run: python3 scripts/verify_parity.py --out ./out --bpk ./out/weights/mobilenetv3_small.bpk --targets pyo3,c,wasm
+      - name: Run head-to-head latency benchmark (pipeseal vs ONNX Runtime)
+        run: python3 scripts/benchmark.py --out ./out --bpk ./out/weights/mobilenetv3_small.bpk --warmup 3 --iters 20
