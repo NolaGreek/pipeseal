@@ -1,4 +1,5 @@
 use crate::ast::PipelineDef;
+use crate::codegen::to_pascal;
 
 pub fn emit_workspace_cargo() -> String {
     r#"[workspace]
@@ -307,6 +308,7 @@ pyo3 = { version = "0.30", features = ["extension-module"] }
 }
 
 pub fn emit_python_binding(pipe: &PipelineDef) -> String {
+    let session = format!("{}Session", to_pascal(&pipe.name));
     format!(
         r#"use pyo3::prelude::*;
 
@@ -314,6 +316,27 @@ pub fn emit_python_binding(pipe: &PipelineDef) -> String {
 mod pipeline {{
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
+
+    #[pyclass(unsendable)]
+    struct {session} {{
+        inner: pipeline_core::{session},
+    }}
+
+    #[pymethods]
+    impl {session} {{
+        #[new]
+        fn new(model_bytes: &[u8]) -> Self {{
+            Self {{ inner: pipeline_core::{session}::from_bytes(model_bytes) }}
+        }}
+
+        fn run(&self, pixels: &[u8], height: usize, width: usize) -> PyResult<Vec<(u32, f32)>> {{
+            let preds = self
+                .inner
+                .run(pixels, height, width)
+                .map_err(|e| PyValueError::new_err(format!("pipeline error: {{:?}}", e)))?;
+            Ok(preds.into_iter().map(|p| (p.class_id, p.score)).collect())
+        }}
+    }}
 
     #[pyfunction]
     fn {name}(pixels: &[u8], height: usize, width: usize, model_bytes: &[u8]) -> PyResult<Vec<(u32, f32)>> {{
@@ -323,7 +346,8 @@ mod pipeline {{
     }}
 }}
 "#,
-        name = pipe.name
+        name = pipe.name,
+        session = session
     )
 }
 
@@ -343,6 +367,7 @@ wasm-bindgen = "0.2"
 }
 
 pub fn emit_wasm_binding(pipe: &PipelineDef) -> String {
+    let session = format!("{}Session", to_pascal(&pipe.name));
     format!(
         r#"use wasm_bindgen::prelude::*;
 
@@ -353,13 +378,35 @@ pub struct JsPrediction {{
 }}
 
 #[wasm_bindgen]
+pub struct Wasm{session} {{
+    inner: pipeline_core::{session},
+}}
+
+#[wasm_bindgen]
+impl Wasm{session} {{
+    #[wasm_bindgen(constructor)]
+    pub fn new(model_bytes: &[u8]) -> Self {{
+        Self {{ inner: pipeline_core::{session}::from_bytes(model_bytes) }}
+    }}
+
+    pub fn run(&self, pixels: &[u8], height: usize, width: usize) -> Result<Vec<JsPrediction>, JsValue> {{
+        let preds = self
+            .inner
+            .run(pixels, height, width)
+            .map_err(|e| JsValue::from_str(&format!("pipeline error: {{:?}}", e)))?;
+        Ok(preds.into_iter().map(|p| JsPrediction {{ class_id: p.class_id, score: p.score }}).collect())
+    }}
+}}
+
+#[wasm_bindgen]
 pub fn {name}(pixels: &[u8], height: usize, width: usize, model_bytes: &[u8]) -> Result<Vec<JsPrediction>, JsValue> {{
     let preds = pipeline_core::{name}(pixels, height, width, model_bytes)
         .map_err(|e| JsValue::from_str(&format!("pipeline error: {{:?}}", e)))?;
     Ok(preds.into_iter().map(|p| JsPrediction {{ class_id: p.class_id, score: p.score }}).collect())
 }}
 "#,
-        name = pipe.name
+        name = pipe.name,
+        session = session
     )
 }
 
@@ -378,9 +425,54 @@ pipeline-core = { path = "../../core" }
 }
 
 pub fn emit_c_binding(pipe: &PipelineDef) -> String {
+    let session = format!("{}Session", to_pascal(&pipe.name));
     format!(
         r#"use core::slice;
-use pipeline_core::Prediction;
+use pipeline_core::{{Prediction, {session}}};
+use std::panic::{{catch_unwind, AssertUnwindSafe}};
+
+#[no_mangle]
+pub unsafe extern "C" fn {name}_session_create(
+    model_bytes: *const u8, model_len: usize,
+) -> *mut {session} {{
+    if model_bytes.is_null() {{ return core::ptr::null_mut(); }}
+    let res = catch_unwind(AssertUnwindSafe(|| {{
+        let mb = slice::from_raw_parts(model_bytes, model_len);
+        Box::into_raw(Box::new({session}::from_bytes(mb)))
+    }}));
+    res.unwrap_or(core::ptr::null_mut())
+}}
+
+#[no_mangle]
+pub unsafe extern "C" fn {name}_session_run(
+    session: *const {session},
+    pixels: *const u8, pixels_len: usize, height: usize, width: usize,
+    out_buf: *mut Prediction, out_cap: usize,
+) -> isize {{
+    if session.is_null() || pixels.is_null() || out_buf.is_null() {{ return -1; }}
+    let res = catch_unwind(AssertUnwindSafe(|| {{
+        let sess = &*session;
+        let px = slice::from_raw_parts(pixels, pixels_len);
+        match sess.run(px, height, width) {{
+            Ok(preds) => {{
+                let n = preds.len().min(out_cap);
+                for (i, p) in preds.into_iter().take(n).enumerate() {{ *out_buf.add(i) = p; }}
+                n as isize
+            }}
+            Err(_) => -2,
+        }}
+    }}));
+    res.unwrap_or(-3)
+}}
+
+#[no_mangle]
+pub unsafe extern "C" fn {name}_session_free(session: *mut {session}) {{
+    if !session.is_null() {{
+        let _ = catch_unwind(AssertUnwindSafe(|| {{
+            drop(Box::from_raw(session));
+        }}));
+    }}
+}}
 
 #[no_mangle]
 pub unsafe extern "C" fn {name}_c(
@@ -388,18 +480,22 @@ pub unsafe extern "C" fn {name}_c(
     model_bytes: *const u8, model_len: usize, out_buf: *mut Prediction, out_cap: usize,
 ) -> isize {{
     if pixels.is_null() || model_bytes.is_null() || out_buf.is_null() {{ return -1; }}
-    let px = slice::from_raw_parts(pixels, pixels_len);
-    let mb = slice::from_raw_parts(model_bytes, model_len);
-    match pipeline_core::{name}(px, height, width, mb) {{
-        Ok(preds) => {{
-            let n = preds.len().min(out_cap);
-            for (i, p) in preds.into_iter().take(n).enumerate() {{ *out_buf.add(i) = p; }}
-            n as isize
+    let res = catch_unwind(AssertUnwindSafe(|| {{
+        let px = slice::from_raw_parts(pixels, pixels_len);
+        let mb = slice::from_raw_parts(model_bytes, model_len);
+        match pipeline_core::{name}(px, height, width, mb) {{
+            Ok(preds) => {{
+                let n = preds.len().min(out_cap);
+                for (i, p) in preds.into_iter().take(n).enumerate() {{ *out_buf.add(i) = p; }}
+                n as isize
+            }}
+            Err(_) => -2,
         }}
-        Err(_) => -2,
-    }}
+    }}));
+    res.unwrap_or(-3)
 }}
 "#,
-        name = pipe.name
+        name = pipe.name,
+        session = session
     )
 }

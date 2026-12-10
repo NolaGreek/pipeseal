@@ -143,6 +143,7 @@ pipeline classify(
         let py_cargo = ws.files.get("bindings/python/Cargo.toml").unwrap();
         assert!(core.contains("#![no_std]"));
         assert!(core.contains("pub mod resize;"));
+        assert!(core.contains("pub struct ClassifySession"));
         assert!(core.contains("Device::flex()"));
         assert!(core.contains("0.485_f32"));
         assert!(core.contains("rt::topk(&probs, 5,"));
@@ -150,6 +151,22 @@ pipeline classify(
         assert!(rt.contains("libm::expf"));
         assert!(rt.contains("try_into_vec"));
         assert!(py_cargo.contains("pyo3 = { version = \"0.30\""));
+    }
+
+    #[test]
+    fn codegen_emits_reusable_sessions_and_panic_safe_c_ffi() {
+        let (prog, checked) = compile_check(VALID_SLICE, &MockMobileNet).expect("valid");
+        let ws = codegen::emit_workspace(&prog, &checked[0], &HashMap::new()).expect("emit");
+        let py = ws.files.get("bindings/python/src/lib.rs").unwrap();
+        let wasm = ws.files.get("bindings/wasm/src/lib.rs").unwrap();
+        let c = ws.files.get("bindings/c/src/lib.rs").unwrap();
+        assert!(py.contains("#[pyclass(unsendable)]"));
+        assert!(py.contains("struct ClassifySession"));
+        assert!(wasm.contains("pub struct WasmClassifySession"));
+        assert!(c.contains("catch_unwind"));
+        assert!(c.contains("classify_session_create"));
+        assert!(c.contains("classify_session_run"));
+        assert!(c.contains("classify_session_free"));
     }
 
     #[test]

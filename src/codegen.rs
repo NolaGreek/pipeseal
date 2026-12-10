@@ -120,7 +120,7 @@ fn emit_call(
         let in_rank = m.input.0.shape.len();
         let out_dims: Vec<String> = m.output.0.shape.iter().map(|d| d.to_string()).collect();
         return Ok(format!(
-            "rt::from_burn_tensor({}.forward(rt::to_burn_tensor::<{}>({}, &device)), &[{}])?",
+            "rt::from_burn_tensor(self.{}.forward(rt::to_burn_tensor::<{}>({}, &self.device)), &[{}])?",
             m.name,
             in_rank,
             inp,
@@ -237,30 +237,54 @@ fn emit_core_lib(
         }
     }
 
+    let session_name = format!("{}Session", to_pascal(&pipe.name));
     let ret_rs = match &pipe.ret_type.0 {
         Type::List { elem, .. } => format!("Result<Vec<{}>, PipelineError>", elem),
         other => format!("Result<{}, PipelineError>", other),
     };
     let p0 = &pipe.params[0].0;
-    out.push_str(&format!(
-        "pub fn {}({}: &[u8], height: usize, width: usize, model_bytes: &[u8]) -> {} {{\n",
-        pipe.name, p0, ret_rs
-    ));
-    out.push_str("    let device = Device::flex();\n");
-    if prog.models.is_empty() {
-        out.push_str("    let _ = (&device, model_bytes);\n");
-    } else {
-        for m in &prog.models {
-            out.push_str("    let bytes = burn::tensor::Bytes::from_bytes_vec(model_bytes.to_vec());\n");
-            if let Some(stem) = model_stems.get(&m.name) {
-                out.push_str(&format!("    let {} = models::{}::Model::from_bytes(bytes, &device);\n", m.name, stem));
-            } else {
-                let ty = to_pascal(&m.name);
-                out.push_str(&format!("    let {} = {}Model::from_bytes(bytes, &device);\n", m.name, ty));
-            }
+
+    // Reusable session struct holding loaded weights + Device once
+    out.push_str(&format!("pub struct {} {{\n", session_name));
+    out.push_str("    device: Device,\n");
+    for m in &prog.models {
+        if let Some(stem) = model_stems.get(&m.name) {
+            out.push_str(&format!("    {}: models::{}::Model,\n", m.name, stem));
+        } else {
+            let ty = to_pascal(&m.name);
+            out.push_str(&format!("    {}: {}Model,\n", m.name, ty));
         }
     }
+    out.push_str("}\n\n");
 
+    out.push_str(&format!("impl {} {{\n", session_name));
+    out.push_str("    pub fn from_bytes(model_bytes: &[u8]) -> Self {\n");
+    out.push_str("        let device = Device::flex();\n");
+    if prog.models.is_empty() {
+        out.push_str("        let _ = model_bytes;\n");
+        out.push_str("        Self { device }\n");
+    } else {
+        for m in &prog.models {
+            out.push_str("        let bytes = burn::tensor::Bytes::from_bytes_vec(model_bytes.to_vec());\n");
+            if let Some(stem) = model_stems.get(&m.name) {
+                out.push_str(&format!("        let {} = models::{}::Model::from_bytes(bytes, &device);\n", m.name, stem));
+            } else {
+                let ty = to_pascal(&m.name);
+                out.push_str(&format!("        let {} = {}Model::from_bytes(bytes, &device);\n", m.name, ty));
+            }
+        }
+        let fields: Vec<String> = prog.models.iter().map(|m| m.name.clone()).collect();
+        out.push_str(&format!("        Self {{ device, {} }}\n", fields.join(", ")));
+    }
+    out.push_str("    }\n\n");
+
+    out.push_str(&format!(
+        "    pub fn run(&self, {}: &[u8], height: usize, width: usize) -> {} {{\n",
+        p0, ret_rs
+    ));
+    if prog.models.is_empty() {
+        out.push_str("        let _ = &self.device;\n");
+    }
     for b in &pipe.bindings {
         let rhs = match &b.expr.kind {
             ExprKind::Call { callee, args } => emit_call(callee, args, prog, checked, &mut rem)?,
@@ -268,7 +292,7 @@ fn emit_core_lib(
             _ => return Err("unsupported binding expression".into()),
         };
         let prefix = if checked.use_plans.get(&b.name) == Some(&UsePlan::Unused) { "_" } else { "" };
-        out.push_str(&format!("    let {}{} = {};\n", prefix, b.name, rhs));
+        out.push_str(&format!("        let {}{} = {};\n", prefix, b.name, rhs));
     }
 
     let ret_rhs = match &pipe.ret_expr.0.kind {
@@ -276,6 +300,12 @@ fn emit_core_lib(
         ExprKind::Ident(n) => consume_ident(n, &mut rem, false),
         _ => return Err("unsupported return expression".into()),
     };
-    out.push_str(&format!("    Ok({})\n}}\n", ret_rhs));
+    out.push_str(&format!("        Ok({})\n    }}\n}}\n\n", ret_rhs));
+
+    // Backwards-compatible one-shot entrypoint
+    out.push_str(&format!(
+        "pub fn {}({}: &[u8], height: usize, width: usize, model_bytes: &[u8]) -> {} {{\n    {}::from_bytes(model_bytes).run({}, height, width)\n}}\n",
+        pipe.name, p0, ret_rs, session_name, p0
+    ));
     Ok(out)
 }
