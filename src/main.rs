@@ -139,9 +139,14 @@ pipeline classify(
         let (prog, checked) = compile_check(VALID_SLICE, &MockMobileNet).expect("valid");
         let ws = codegen::emit_workspace(&prog, &checked[0], &HashMap::new()).expect("emit");
         let core = ws.files.get("core/src/lib.rs").unwrap();
+        let core_cargo = ws.files.get("core/Cargo.toml").unwrap();
+        let wasm_cargo = ws.files.get("bindings/wasm/Cargo.toml").unwrap();
         let rt = ws.files.get("core/src/runtime.rs").unwrap();
         let py_cargo = ws.files.get("bindings/python/Cargo.toml").unwrap();
         assert!(core.contains("#![no_std]"));
+        assert!(core.contains("#![forbid(unsafe_code)]"));
+        assert!(core_cargo.contains("\"flex\", \"simd\", \"store\""));
+        assert!(wasm_cargo.contains("--enable-simd"));
         assert!(core.contains("pub mod resize;"));
         assert!(core.contains("pub struct ClassifySession"));
         assert!(core.contains("Device::flex()"));

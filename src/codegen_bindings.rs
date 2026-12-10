@@ -15,7 +15,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-burn = { version = "~0.22", default-features = false, features = ["flex", "store"] }
+burn = { version = "~0.22", default-features = false, features = ["flex", "simd", "store"] }
 burn-store = { version = "~0.22", default-features = false }
 libm = "0.2"
 "#.to_string()
@@ -363,6 +363,17 @@ crate-type = ["cdylib"]
 [dependencies]
 pipeline-core = { path = "../../core" }
 wasm-bindgen = "0.2"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = [
+    "-O",
+    "--enable-simd",
+    "--enable-bulk-memory",
+    "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext",
+    "--enable-reference-types",
+    "--enable-multivalue",
+]
 "#.to_string()
 }
 

@@ -209,7 +209,7 @@ fn emit_core_lib(
     count_expr_uses(&pipe.ret_expr.0, &mut rem);
 
     let mut out = String::from(
-        "#![no_std]\nextern crate alloc;\n\npub mod resize;\npub mod runtime;\n"
+        "#![no_std]\n#![forbid(unsafe_code)]\nextern crate alloc;\n\npub mod resize;\npub mod runtime;\n"
     );
     if !model_stems.is_empty() {
         out.push_str("pub mod models;\n");
