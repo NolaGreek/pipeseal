@@ -1,0 +1,9 @@
+/target
+/out
+/fixtures/*.onnx
+/fixtures/*.bin
+/fixtures/golden.json
+**/*.bpk
+__pycache__/
+*.pyc
+.DS_Store
