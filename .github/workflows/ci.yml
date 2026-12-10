@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  compiler-and-wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Verify Rust >= 1.95 (Burn 0.22 MSRV)
+        run: rustc --version
+      - name: Zero-dep compiler tests
+        run: cargo test
+      - name: ONNX feature compile and tests
+        run: cargo test --features onnx
+      - name: Verify broken pipeline is rejected
+        run: "! cargo run --release -- check examples/mobilenet_broken_domain.pipe --mock"
+      - name: Inspect valid pipeline stages
+        run: cargo run --release -- inspect examples/mobilenet.pipe --mock
+      - name: Emit workspace (mock mode) and verify #![no_std] wasm32 build
+        run: |
+          cargo run --release -- build examples/mobilenet.pipe --out ./out --mock
+          cd out/core && cargo check --target wasm32-unknown-unknown --release
+
+  e2e-parity:
+    if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Python and Wasm toolchain
+        run: |
+          python3 -m pip install "pillow<13" numpy torch torchvision maturin
+          cargo install wasm-pack
+      - name: Export ONNX and golden fixtures
+        run: python3 scripts/export_and_golden.py
+      - name: Compile pipeline with real burn-onnx
+        run: cargo run --release --features onnx -- build examples/mobilenet.pipe --out ./out
+      - name: Build C ABI, PyO3, and Wasm targets
+        run: |
+          (cd out && cargo build --release -p pipeline-c)
+          (cd out/bindings/python && maturin develop --release)
+          (cd out/bindings/wasm && wasm-pack build --release --target nodejs)
+      - name: Run zero-placeholder cross-target and golden parity checks
+        run: python3 scripts/verify_parity.py --out ./out --bpk ./out/weights/mobilenetv3_small.bpk --targets pyo3,c,wasm
