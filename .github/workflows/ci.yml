@@ -13,7 +13,7 @@ jobs:
   compiler-and-wasm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -36,19 +36,20 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
       - name: Install Python and Wasm toolchain
         run: |
-          python3 -m pip install "pillow<13" numpy torch torchvision maturin
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          python3 -m pip install "pillow<13" numpy onnx maturin
           cargo install wasm-pack
       - name: Export ONNX and golden fixtures
         run: python3 scripts/export_and_golden.py
@@ -57,7 +58,7 @@ jobs:
       - name: Build C ABI, PyO3, and Wasm targets
         run: |
           (cd out && cargo build --release -p pipeline-c)
-          (cd out/bindings/python && maturin develop --release)
+          (cd out/bindings/python && maturin build --release --manylinux off -i python3 --out dist && python3 -m pip install --force-reinstall dist/*.whl)
           (cd out/bindings/wasm && wasm-pack build --release --target nodejs)
       - name: Run zero-placeholder cross-target and golden parity checks
         run: python3 scripts/verify_parity.py --out ./out --bpk ./out/weights/mobilenetv3_small.bpk --targets pyo3,c,wasm
