@@ -1,5 +1,19 @@
 # pipeseal
 [![CI](https://github.com/NolaGreek/pipeseal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NolaGreek/pipeseal/actions/workflows/ci.yml)
+
+## Benchmarks
+
+Latency measured on the same MobileNetV3-Small `480x640` RGB images (3 warmup runs, 20 timed runs on a GitHub Ubuntu runner). ONNX Runtime is currently faster on CPU; pipeseal trades some speed for a ~15x smaller Wasm binary, zero-skew preprocessing, and compile-time domain/layout checks.
+
+| Runtime | Scope | Model Load (ms) | Median (ms/img) | P95 (ms/img) | Min (ms/img) |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| pipeseal (PyO3 / Rust) | full pipeline (resize + norm + model + top5) | 18.97 | 20.67 | 20.94 | 20.53 |
+| pipeseal (Native C ABI) | full pipeline (resize + norm + model + top5) | 15.45 | 21.23 | 22.01 | 20.95 |
+| pipeseal (Wasm / Node.js) | full pipeline (1926.9 KB .wasm) | 54.75 | 30.22 | 39.19 | 30.05 |
+| ONNX Runtime Python (1T) | full pipeline (Pillow + NumPy + ORT) | 22.90 | 5.12 | 5.16 | 5.09 |
+| ONNX Runtime Python (default T) | full pipeline (Pillow + NumPy + ORT) | 18.37 | 5.25 | 5.43 | 5.19 |
+| onnxruntime-web (Wasm 1T) | model only, no JS resize (28829.1 KB .wasm) | 340.51 | 12.26 | 13.88 | 11.90 |
+
 A strict Python-syntax DSL that compiles an entire ML inference pipeline
 (raw input -> preprocessing -> ONNX model -> postprocessing -> typed output)
 into zero-skew Rust + Burn 0.22 artifacts.
