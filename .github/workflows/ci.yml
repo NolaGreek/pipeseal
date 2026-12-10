@@ -27,10 +27,10 @@ jobs:
         run: "! cargo run --release -- check examples/mobilenet_broken_domain.pipe --mock"
       - name: Inspect valid pipeline stages
         run: cargo run --release -- inspect examples/mobilenet.pipe --mock
-      - name: Emit workspace (mock mode) and verify #![no_std] wasm32 build
+      - name: Emit workspace (mock mode) and verify #![no_std] wasm32 SIMD build
         run: |
           cargo run --release -- build examples/mobilenet.pipe --out ./out --mock
-          cd out/core && cargo check --target wasm32-unknown-unknown --release
+          cd out/core && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release
 
   e2e-parity:
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
@@ -60,7 +60,7 @@ jobs:
         run: |
           (cd out && cargo build --release -p pipeline-c)
           (cd out/bindings/python && maturin build --release --manylinux off -i python3 --out dist && python3 -m pip install --force-reinstall dist/*.whl)
-          (cd out/bindings/wasm && wasm-pack build --release --target nodejs)
+          (cd out/bindings/wasm && RUSTFLAGS="-C target-feature=+simd128" wasm-pack build --release --target nodejs)
       - name: Run zero-placeholder cross-target and golden parity checks
         run: python3 scripts/verify_parity.py --out ./out --bpk ./out/weights/mobilenetv3_small.bpk --targets pyo3,c,wasm
       - name: Run head-to-head latency benchmark (pipeseal vs ONNX Runtime)
