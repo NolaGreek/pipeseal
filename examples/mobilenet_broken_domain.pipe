@@ -1,4 +1,4 @@
-# Deliberately omits scale_unit() to demonstrate compile-time skew detection.
+# Deliberately omits scale_unit() to verify compile-time E_DOMAIN_MISMATCH
 struct Prediction:
     class_id: u32
     score: f32
@@ -21,4 +21,6 @@ pipeline classify(
     logits = mobilenet_v3(batch)
     squeezed = squeeze(logits, axis=0)
     probs = softmax(squeezed, axis=0)
-    return topk(probs, k=5, into=Prediction)
+    top5 = topk(probs, k=5, into=Prediction)
+    clean = sanitize(top5, policy="topk_bounds(k=5,classes=1000)")
+    return clean

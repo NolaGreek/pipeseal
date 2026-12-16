@@ -1,3 +1,4 @@
+# MobileNetV3-Small pipeline lowered to verified .zir against examples/host.toml
 struct Prediction:
     class_id: u32
     score: f32
@@ -21,4 +22,6 @@ pipeline classify(
     logits = mobilenet_v3(batch)
     squeezed = squeeze(logits, axis=0)
     probs = softmax(squeezed, axis=0)
-    return topk(probs, k=5, into=Prediction)
+    top5 = topk(probs, k=5, into=Prediction)
+    clean = sanitize(top5, policy="topk_bounds(k=5,classes=1000)")
+    return clean

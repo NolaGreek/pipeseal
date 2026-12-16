@@ -1,17 +1,22 @@
 # Roadmap
 
-## v0.1: Vision + Pillow12Bilinear (Current)
-- End-to-end static-shape ONNX image classification (MobileNetV3-Small vertical slice).
-- Compile-time verification of `(dtype, shape, layout, color, domain)` and SSA DAG move/clone planning.
-- Bit-exact `#![no_std]` Rust port of Pillow < 13.0 bilinear resampling (`Pillow12Bilinear`).
-- Zero-skew compilation to PyO3 0.30, native C ABI, and WebAssembly (`burn-flex` + `LoadStrategy::Bytes`).
-- Hard-gated GitHub Actions CI verifying `< 1e-5` cross-target drift and PyTorch/Pillow golden parity.
+## v0.1: Vision Vertical Slice (Completed)
+- End-to-end static-shape ONNX image classification (`MobileNetV3-Small`) with `Pillow12Bilinear` across PyO3 0.30, C ABI, and Wasm SIMD.
 
-## v0.2: Batched Inference, Additional Resize Profiles, and Text
-- Static batch dimension tracking (`N > 1`) through type inference and runtime buffers.
-- Versioned `Pillow13Bilinear` and `OpenCVLinear` resize profiles with bit-exact golden suites.
-- Deterministic BPE and WordPiece tokenization primitives for text/embedding pipelines.
+## v0.2: Unified Verified Backend Over `pipeseal-zir` v0.4.1 (Current)
+- Thin driver over tagged `pipeseal-zir` (`v0.4.1`), eliminating duplicated frontend/checker/codegen/runtime code.
+- Mandatory `--manifest <host.toml>` capability gating, explicit `sanitize(...)` runtime bounds enforcement, `#[repr(C)] u32` ABI, 11 Kani symbolic proofs in `pipeseal-zir`, and 4 vision ops (`center_crop`, `pad`, `grayscale`, `swap_channels`).
+- Live `onnx-ir` graph contract verification + `burn-onnx` 0.22 compilation + cross-target `pyo3,c,wasm` parity and ONNX Runtime benchmarks.
 
-## v0.3: Hardware Device Selection and Audio
-- Opt-in runtime `Device` selection (`CUDA`, `ROCm`, `Metal`, `Vulkan`, `WebGPU`) via Burn 0.22 CubeCL while keeping preprocessing on the verified deterministic CPU path.
-- Streaming audio STFT preprocessing primitive for speech and acoustic pipelines.
+## v0.3: Multi-Photo Batching & Embeddings
+- Static fixed-batch `[N, C, H, W]` inference (`N > 1`) with compile-time shape proofs and Kani batch bounds, plus reusable-session heterogeneous `run_batch`.
+- `@l2_norm` and finite-vector embedding sinks (`Vec<f32>`).
+
+## v0.4: Video Frame Streams
+- Bounded `T`-frame ring-buffer `VideoStreamSession` (`NCTHW` / `NTCHW`) and deterministic frame sampling inside the `#![no_std]` verified core (host supplies raw decoded RGB/BGR frames; no video codecs in core).
+
+## v0.5: Audio STFT & Versioned Mel-Spectrograms
+- Pure `#![no_std]` radix-2 FFT + versioned Mel profiles (`WhisperMel80`, `TorchaudioSlaney`) from raw mono PCM + explicit `sample_rate` checks (no audio codecs in core).
+
+## Future
+- `@nms` object detection, deterministic BPE/WordPiece tokenizers, opt-in Burn CubeCL GPU/WebGPU execution, and `Pillow13Bilinear` / `OpenCVLinear` profiles.

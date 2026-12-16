@@ -1,36 +1,17 @@
-## Benchmarks (v0.1.2)
+# pipeseal
 
-Latency measured on the same MobileNetV3-Small `480x640` RGB images (3 warmup runs, 20 timed runs on a single GitHub Ubuntu runner with Burn `simd` and Wasm `+simd128` enabled). Because cloud runner CPUs vary across CI runs, the rightmost column reports same-runner ratios against ONNX Runtime. ONNX Runtime is faster on CPU; pipeseal trades raw CPU speed for a ~13.5x smaller Wasm binary, ~6.3x faster Wasm model load, `#![forbid(unsafe_code)]` in core, zero-skew preprocessing, and compile-time domain/layout checks.
+[![CI](https://github.com/NolaGreek/pipeseal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NolaGreek/pipeseal/actions/workflows/ci.yml)
 
-| Runtime | Scope | Model Load (ms) | Median (ms/img) | P95 (ms/img) | Min (ms/img) | Same-Run Ratio |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
-| pipeseal (PyO3 / Rust) | full pipeline (resize + norm + model + top5) | 13.95 | 12.16 | 12.49 | 11.96 | 4.94x ORT (1T) |
-| pipeseal (Native C ABI) | full pipeline (resize + norm + model + top5) | 10.71 | 12.35 | 16.08 | 12.01 | 5.02x ORT (1T) |
-| pipeseal (Wasm / Node.js) | full pipeline (2133.6 KB .wasm) | 35.34 | 17.96 | 24.64 | 17.26 | 2.52x ORT-Web |
-| ONNX Runtime Python (1T) | full pipeline (Pillow + NumPy + ORT) | 15.60 | 2.46 | 2.50 | 2.44 | 1.00x (baseline) |
-| ONNX Runtime Python (default T) | full pipeline (Pillow + NumPy + ORT) | 10.13 | 2.94 | 2.95 | 2.90 | 1.20x ORT (1T) |
-| onnxruntime-web (Wasm 1T) | model only, no JS resize (28829.1 KB .wasm) | 222.90 | 7.14 | 7.66 | 6.91 | 1.00x (baseline) |
+Thin ONNX-bridge (`onnx-ir` + `burn-onnx` 0.22), 4-target build driver, and live cross-target parity/benchmark harness over the verified **[`pipeseal-zir`](https://github.com/NolaGreek/pipeseal-zir)** (`v0.4.1`) compiler backend (`#![forbid(unsafe_code)]`).
 
-A strict Python-syntax DSL that compiles an entire ML inference pipeline
-(raw input -> preprocessing -> ONNX model -> postprocessing -> typed output)
-into zero-skew Rust + Burn 0.22 artifacts.
+## Architecture (v0.2.0 — Unified Backend)
 
-The concrete problem this solves is training-serving skew in the glue around
-the model: resizing, color-space layout, numeric scaling, normalization, and
-output formatting. Teams either ship heavy Python containers or rewrite that
-glue by hand in Rust, C++, or TypeScript and introduce silent mismatches.
+As of **`v0.2.0`**, `pipeseal` delegates all `.pipe` parsing, lowering to `.zir`, static `(dtype, shape, layout, color, domain)` checking, capability-manifest gating, taint tracking, Kani-verified kernel invariants, and deterministic `#![no_std]` Rust/PyO3/C/Wasm workspace generation directly to **`pipeseal-zir` (`tag = "v0.4.1"`)**.
 
-pipeseal owns that seam. Training stays in PyTorch, JAX, or whatever framework
-you already use. The compiler verifies shape, dtype, axis layout, color space,
-and numeric domain at compile time, then emits three artifacts from one source
-file:
-
-- a Python extension (PyO3 0.30) for validation inside Python
-- a native C ABI library for servers, mobile, and edge devices
-- a WebAssembly + TypeScript package for browsers and Node.js
-
-All three targets execute the exact same `#![no_std]` Rust core, making
-cross-target drift a compile-time invariant rather than a production bug.
+`pipeseal` owns the ONNX compilation and live deployment seam:
+* **ONNX Binary Contract Verification (`src/onnx_bridge.rs`):** Cross-checks every referenced `CapSpec::Onnx` manifest contract against the actual `.onnx` graph's static input/output shapes and dtypes via `onnx-ir` 0.22 before emitting code.
+* **Real Burn 0.22 Model & Burnpack Weight Compilation (`--features onnx`):** Compiles `.onnx` models via `burn-onnx` (`LoadStrategy::Bytes`) and wires them into the unified 4-target workspace (`core` `#![no_std]` + PyO3 0.30 + C ABI with `catch_unwind` + `wasm-bindgen` SIMD).
+* **Live Cross-Target Parity & ONNX Runtime Benchmarks (`scripts/verify_parity.py`, `scripts/benchmark.py`):** Verifies `< 1e-5` cross-target drift across PyO3, C ABI, and Wasm, `< 1e-4` PyTorch golden parity, and measures end-to-end latency against ONNX Runtime CPU and `onnxruntime-web`.
 
 ## Vertical Slice Example
 
@@ -58,38 +39,21 @@ pipeline classify(
     logits = mobilenet_v3(batch)
     squeezed = squeeze(logits, axis=0)
     probs = softmax(squeezed, axis=0)
-    return topk(probs, k=5, into=Prediction)
+    top5 = topk(probs, k=5, into=Prediction)
+    clean = sanitize(top5, policy="topk_bounds(k=5,classes=1000)")
+    return clean
 ```
 
-Omitting `scale_unit()` triggers a compile-time error before any Rust is emitted:
-
-```text
-error: domain mismatch in normalize(): expected (f32, Unit(0, 1)), found (u8, Range(0, 255))
-  --> examples/mobilenet_broken_domain.pipe:14:12
-   |
-14 |     norm = normalize(
-   |            ^
-   = help: insert an explicit scale_unit() before normalize()
-```
-
-## v0.1 Scope and Non-Goals
-
-| In Scope for v0.1 | Explicitly Cut (Hard Non-Goals) |
-| :--- | :--- |
-| Strict statically typed Python-syntax pipeline DSL | Dynamic typing, arbitrary Python runtime or `pip` imports |
-| Compile-time checking of shape, dtype, layout, color, and numeric domain | General-purpose language features (classes, async I/O, networking) |
-| Transpilation to `#![no_std]` Rust + Burn 0.22 (`burn-onnx`, `burn-flex`) | Custom LLVM/MLIR backend or custom GPU training kernels |
-| Inference-only ONNX execution via `LoadStrategy::Bytes` | Training loops, automatic differentiation, optimizer state |
-| Zero-skew targets for Python (PyO3), C ABI, and WebAssembly | Custom package manager, IDE/LSP, debugger, or standalone VM |
+Every build requires an explicit host-owned `--manifest <host.toml>` (default-deny). Omitting `scale_unit()` fails with `E_DOMAIN_MISMATCH`, and omitting `sanitize(...)` against a `require_taint = "Clean"` sink fails honestly with `E_TAINT_LEAK`.
 
 ## Quickstart
 
 ```bash
-rustc --version                                                   # requires >= 1.95
-cargo test                                                        # 10 zero-dep compiler tests
-cargo run -- inspect examples/mobilenet.pipe --mock               # view inferred types and SSA plan
-cargo run -- build examples/mobilenet.pipe --out ./out --mock     # generate workspace
-cd out/core && cargo check --target wasm32-unknown-unknown --release
+rustc --version                                                                                      # requires >= 1.95
+RUSTFLAGS="-D warnings" cargo test                                                                   # 7 unit tests + 1 doctest
+cargo run -- inspect examples/mobilenet.pipe --manifest examples/host.toml --mock                    # inspect verified SSA trace
+cargo run -- build examples/mobilenet.pipe --manifest examples/host.toml --out ./out --mock          # emit 4-target workspace
+(cd out/core && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release)
 ```
 
-To run with a real ONNX model, see `scripts/export_and_golden.py`, `scripts/verify_parity.py`, and `.github/workflows/ci.yml`.
+To run live `burn-onnx` compilation, cross-target PyO3/C/Wasm parity, and head-to-head ONNX Runtime benchmarks, see `scripts/export_and_golden.py`, `scripts/verify_parity.py`, `scripts/benchmark.py`, and `.github/workflows/ci.yml`.

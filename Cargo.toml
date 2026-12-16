@@ -1,16 +1,25 @@
 [package]
 name = "pipeseal"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-description = "Strict Python-syntax DSL compiling ML inference pipelines into zero-skew Rust + Burn 0.22 artifacts"
+description = "Thin ONNX-bridge, multi-target build driver, and live parity/benchmark harness over the verified pipeseal-zir compiler backend"
 readme = "README.md"
+
+[lib]
+name = "pipeseal"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pipeseal"
+path = "src/main.rs"
 
 [features]
 default = []
 onnx = ["dep:onnx-ir", "dep:burn-onnx"]
 
 [dependencies]
+pipeseal-zir = { git = "https://github.com/NolaGreek/pipeseal-zir", tag = "v0.4.1" }
 onnx-ir = { version = "~0.22", optional = true }
 burn-onnx = { version = "~0.22", optional = true }
