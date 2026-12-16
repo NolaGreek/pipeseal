@@ -64,7 +64,7 @@ jobs:
           node-version: "24"
       - name: Install Python, Node, and Wasm toolchain
         run: |
-          python3 -m pip install --index-url [https://download.pytorch.org/whl/cpu](https://download.pytorch.org/whl/cpu) torch torchvision
+          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           python3 -m pip install "pillow<13" numpy onnx onnxruntime maturin
           npm install --no-save onnxruntime-web
           cargo install wasm-pack
