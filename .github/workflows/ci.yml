@@ -19,18 +19,34 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: Verify Rust >= 1.95 (Burn 0.22 MSRV)
         run: rustc --version
-      - name: Zero-dep compiler tests
+      - name: Run thin-driver tests and doctest (warnings denied)
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo test
-      - name: ONNX feature compile and tests
+      - name: Build zero-warning crate documentation (rustdoc warnings denied)
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --no-deps
+      - name: ONNX feature compile and tests (warnings denied)
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo test --features onnx
-      - name: Verify broken pipeline is rejected
-        run: "! cargo run --release -- check examples/mobilenet_broken_domain.pipe --mock"
-      - name: Inspect valid pipeline stages
-        run: cargo run --release -- inspect examples/mobilenet.pipe --mock
-      - name: Emit workspace (mock mode) and verify #![no_std] wasm32 SIMD build
+      - name: Verify broken domain and unsanitized pipelines are rejected cleanly
         run: |
-          cargo run --release -- build examples/mobilenet.pipe --out ./out --mock
-          cd out/core && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release
+          ! cargo run --release -- check examples/mobilenet_broken_domain.pipe --manifest examples/host.toml --mock
+          ! cargo run --release -- check examples/mobilenet_unsanitized.pipe --manifest examples/host.toml --mock
+      - name: Inspect MobileNetV3 and v0.4.1 vision pipeline stages
+        run: |
+          cargo run --release -- inspect examples/mobilenet.pipe --manifest examples/host.toml --mock
+          cargo run --release -- inspect examples/vision_bgr_crop_pad.pipe --manifest examples/vision_host.toml --mock
+      - name: "Emit workspaces (mock mode) and verify #![no_std] wasm32 SIMD + C ABI builds"
+        run: |
+          cargo run --release -- build examples/mobilenet.pipe --manifest examples/host.toml --out ./out --mock
+          (cd out/core && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release)
+          (cd out && cargo check --release -p pipeline-c)
+          cargo run --release -- build examples/vision_bgr_crop_pad.pipe --manifest examples/vision_host.toml --out ./out_bgr --mock
+          (cd out_bgr/core && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release)
+          (cd out_bgr && cargo check --release -p pipeline-c)
 
   e2e-parity:
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
@@ -48,14 +64,14 @@ jobs:
           node-version: "24"
       - name: Install Python, Node, and Wasm toolchain
         run: |
-          python3 -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          python3 -m pip install --index-url [https://download.pytorch.org/whl/cpu](https://download.pytorch.org/whl/cpu) torch torchvision
           python3 -m pip install "pillow<13" numpy onnx onnxruntime maturin
           npm install --no-save onnxruntime-web
           cargo install wasm-pack
       - name: Export ONNX and golden fixtures
         run: python3 scripts/export_and_golden.py
-      - name: Compile pipeline with real burn-onnx
-        run: cargo run --release --features onnx -- build examples/mobilenet.pipe --out ./out
+      - name: Compile verified pipeline with real burn-onnx over pipeseal-zir v0.4.1
+        run: cargo run --release --features onnx -- build examples/mobilenet.pipe --manifest examples/host.toml --out ./out
       - name: Build C ABI, PyO3, and Wasm targets
         run: |
           (cd out && cargo build --release -p pipeline-c)
