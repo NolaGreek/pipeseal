@@ -2,7 +2,7 @@
 //!
 //! All `.pipe` lowering, static `(dtype, shape, layout, color, domain)` checking, capability
 //! gating, taint tracking, and deterministic `#![no_std]` Burn 0.22 + PyO3 0.30 + C ABI +
-//! `wasm-bindgen` SIMD code generation live in `pipeseal-zir` (`v0.4.1`). `pipeseal` adds
+//! `wasm-bindgen` SIMD code generation live in `pipeseal-zir` (`v0.5.0`). `pipeseal` adds
 //! live `onnx-ir` graph contract cross-verification and `burn-onnx` model/weight compilation.
 //!
 //! # Quick Start
@@ -315,5 +315,67 @@ mod tests {
             ws_pipe.files["core/src/generated.rs"],
             ws_zir.files["core/src/generated.rs"]
         );
+    }
+
+    const BATCH4_MANIFEST: &str = include_str!("../examples/batch4_host.toml");
+    const BATCH4_PIPE: &str = include_str!("../examples/mobilenet_batch4.pipe");
+    const EMBED_MANIFEST: &str = include_str!("../examples/embed_host.toml");
+    const EMBED_PIPE: &str = include_str!("../examples/mobilenet_embed.pipe");
+
+    #[test]
+    fn static_batch4_pipe_verifies_onnx_contract_and_emits_4_target_workspace() {
+        let report =
+            verify_and_check_onnx(BATCH4_PIPE, BATCH4_MANIFEST, true, &MockOnnxProvider).unwrap();
+        assert_eq!(report.inferred_pipeline_name, "classify_batch4");
+        assert_eq!(report.onnx_paths, vec!["fixtures/mobilenetv3_small_b4.onnx"]);
+
+        let ws = build_workspace_files(
+            BATCH4_PIPE,
+            BATCH4_MANIFEST,
+            true,
+            None,
+            None,
+            &MockOnnxProvider,
+        )
+        .unwrap();
+        let gen = &ws.files["core/src/generated.rs"];
+        assert!(gen.contains("pub const BATCH_SIZE: usize = 4;"));
+        assert!(gen.contains("rt::sanitize_topk_bounds_batch(r_7, 4, 5, 1000)?"));
+        assert!(!gen.contains("pub fn run_batch("));
+    }
+
+    #[test]
+    fn single_image_workspace_exposes_heterogeneous_run_batch_across_targets() {
+        let ws = build_workspace_files(
+            MOBILENET_PIPE,
+            HOST_MANIFEST,
+            true,
+            None,
+            None,
+            &MockOnnxProvider,
+        )
+        .unwrap();
+        assert!(ws.files["core/src/generated.rs"].contains("pub fn run_batch("));
+        assert!(ws.files["bindings/python/src/lib.rs"].contains("fn run_batch("));
+        assert!(ws.files["bindings/wasm/src/lib.rs"].contains("pub fn run_batch("));
+        assert!(ws.files["bindings/c/src/lib.rs"].contains("classify_session_run_batch"));
+    }
+
+    #[test]
+    fn embedding_pipe_verifies_and_emits_f32_target_bindings() {
+        let ws = build_workspace_files(
+            EMBED_PIPE,
+            EMBED_MANIFEST,
+            true,
+            None,
+            None,
+            &MockOnnxProvider,
+        )
+        .unwrap();
+        assert!(ws.files["core/src/generated.rs"].contains("rt::l2_norm_1d(&r_7)?"));
+        assert!(ws.files["core/src/generated.rs"].contains("rt::sanitize_finite_vec(r_8, 1000)?"));
+        assert!(ws.files["bindings/python/src/lib.rs"].contains("-> PyResult<Vec<f32>>"));
+        assert!(ws.files["bindings/wasm/src/lib.rs"].contains("-> Result<Vec<f32>, JsValue>"));
+        assert!(ws.files["bindings/c/src/lib.rs"].contains("out_buf: *mut f32"));
     }
 }

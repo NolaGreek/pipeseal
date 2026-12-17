@@ -1,6 +1,6 @@
 [package]
 name = "pipeseal"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -20,6 +20,6 @@ default = []
 onnx = ["dep:onnx-ir", "dep:burn-onnx"]
 
 [dependencies]
-pipeseal-zir = { git = "https://github.com/NolaGreek/pipeseal-zir", tag = "v0.4.1" }
+pipeseal-zir = { git = "https://github.com/NolaGreek/pipeseal-zir", tag = "v0.5.0" }
 onnx-ir = { version = "~0.22", optional = true }
 burn-onnx = { version = "~0.22", optional = true }
