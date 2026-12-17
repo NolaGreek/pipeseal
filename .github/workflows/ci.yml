@@ -35,12 +35,14 @@ jobs:
         run: |
           ! cargo run --release -- check examples/mobilenet_broken_domain.pipe --manifest examples/host.toml --mock
           ! cargo run --release -- check examples/mobilenet_unsanitized.pipe --manifest examples/host.toml --mock
-      - name: Inspect MobileNetV3, static batch4, and embedding pipeline stages
+      - name: Inspect MobileNetV3, static batch4, embedding, and 5D video pipeline stages
         run: |
           cargo run --release -- inspect examples/mobilenet.pipe --manifest examples/host.toml --mock
           cargo run --release -- inspect examples/mobilenet_batch4.pipe --manifest examples/batch4_host.toml --mock
           cargo run --release -- inspect examples/mobilenet_embed.pipe --manifest examples/embed_host.toml --mock
-      - name: "Emit workspaces (mock mode) and verify #![no_std] wasm32 SIMD + C ABI builds"
+          cargo run --release -- inspect examples/video_cnn3d.pipe --manifest examples/video_host.toml --mock
+          cargo run --release -- inspect examples/video_embed.pipe --manifest examples/video_embed_host.toml --mock
+      - name: "Emit workspaces (mock mode) and verify #![no_std] wasm32 SIMD + pipeline-wasm + C ABI builds"
         run: |
           cargo run --release -- build examples/mobilenet.pipe --manifest examples/host.toml --out ./out --mock
           (cd out/core && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release)
@@ -51,6 +53,10 @@ jobs:
           cargo run --release -- build examples/mobilenet_embed.pipe --manifest examples/embed_host.toml --out ./out_embed --mock
           (cd out_embed/core && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release)
           (cd out_embed && cargo check --release -p pipeline-c)
+          cargo run --release -- build examples/video_cnn3d.pipe --manifest examples/video_host.toml --out ./out_video --mock
+          (cd out_video/core && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release)
+          (cd out_video && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release -p pipeline-wasm)
+          (cd out_video && cargo check --release -p pipeline-c)
 
   e2e-parity:
     if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
@@ -72,13 +78,14 @@ jobs:
           python3 -m pip install "pillow<13" numpy onnx onnxruntime maturin
           npm install --no-save onnxruntime-web
           cargo install wasm-pack
-      - name: Export ONNX (N=1 and N=4) and PyTorch/Pillow golden fixtures
+      - name: Export ONNX (N=1, N=4, 5D Video3D) and PyTorch/Pillow golden fixtures
         run: python3 scripts/export_and_golden.py
-      - name: Compile verified pipelines (single, static batch4, L2 embed) with real burn-onnx over pipeseal-zir v0.5.0
+      - name: Compile verified pipelines (single, batch4, L2 embed, 5D video) with real burn-onnx over pipeseal-zir v0.6.0
         run: |
           cargo run --release --features onnx -- build examples/mobilenet.pipe --manifest examples/host.toml --out ./out
           cargo run --release --features onnx -- build examples/mobilenet_batch4.pipe --manifest examples/batch4_host.toml --out ./out_batch4
           cargo run --release --features onnx -- build examples/mobilenet_embed.pipe --manifest examples/embed_host.toml --out ./out_embed
+          cargo run --release --features onnx -- build examples/video_cnn3d.pipe --manifest examples/video_host.toml --out ./out_video
       - name: Build C ABI, PyO3, and Wasm targets
         run: |
           (cd out && cargo build --release -p pipeline-c)
@@ -87,13 +94,20 @@ jobs:
           (cd out_batch4 && cargo build --release -p pipeline-c)
           (cd out_embed && cargo build --release -p pipeline-c)
           (cd out_embed/bindings/wasm && RUSTFLAGS="-C target-feature=+simd128" wasm-pack build --release --target nodejs)
-      - name: Run zero-placeholder cross-target, run_batch, static batch4, and L2-norm parity checks
+          (cd out_video && cargo build --release -p pipeline-c)
+          (cd out_video/bindings/wasm && RUSTFLAGS="-C target-feature=+simd128" wasm-pack build --release --target nodejs)
+      - name: Run zero-placeholder cross-target, run_batch, batch4, L2-norm, and 5D video (C + Wasm) parity checks
         run: |
           python3 scripts/verify_parity.py \
             --out ./out --bpk ./out/weights/mobilenetv3_small.bpk \
             --targets pyo3,c,wasm \
             --verify-run-batch \
             --out-batch4 ./out_batch4 --bpk-batch4 ./out_batch4/weights/mobilenetv3_small_b4.bpk \
-            --out-embed ./out_embed --bpk-embed ./out_embed/weights/mobilenetv3_small.bpk
+            --out-embed ./out_embed --bpk-embed ./out_embed/weights/mobilenetv3_small.bpk \
+            --out-video ./out_video --bpk-video ./out_video/weights/video_cnn3d.bpk
       - name: Run head-to-head latency benchmark (pipeseal vs ONNX Runtime)
         run: python3 scripts/benchmark.py --out ./out --bpk ./out/weights/mobilenetv3_small.bpk --warmup 3 --iters 20
+      - name: Build and verify PyO3 0.30 5D video clip and ClassifyVideoStreamSession ring-buffer parity
+        run: |
+          (cd out_video/bindings/python && maturin build --release --manylinux off -i python3 --out dist && python3 -m pip install --force-reinstall dist/*.whl)
+          python3 scripts/verify_parity.py --video-pyo3-only --bpk-video ./out_video/weights/video_cnn3d.bpk
