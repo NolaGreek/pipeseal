@@ -2,11 +2,11 @@
 
 [![CI](https://github.com/NolaGreek/pipeseal/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/NolaGreek/pipeseal/actions/workflows/ci.yml)
 
-Thin ONNX-bridge (`onnx-ir` + `burn-onnx` 0.22), 4-target build driver, and live cross-target parity/benchmark harness over the verified **[`pipeseal-zir`](https://github.com/NolaGreek/pipeseal-zir)** (`v0.5.0`) compiler backend (`#![forbid(unsafe_code)]`).
+Thin ONNX-bridge (`onnx-ir` + `burn-onnx` 0.22), 4-target build driver, and live cross-target parity/benchmark harness over the verified **[`pipeseal-zir`](https://github.com/NolaGreek/pipeseal-zir)** (`v0.6.0`) compiler backend (`#![forbid(unsafe_code)]`).
 
-## Architecture (v0.3.0 — Unified Backend)
+## Architecture (v0.4.0 — Unified Backend)
 
-As of **`v0.3.0`**, `pipeseal` delegates all `.pipe` parsing, lowering to `.zir`, static `(dtype, shape, layout, color, domain)` checking, capability-manifest gating, taint tracking, Kani-verified kernel invariants, and deterministic `#![no_std]` Rust/PyO3/C/Wasm workspace generation directly to **`pipeseal-zir` (`tag = "v0.5.0"`)**.
+As of **`v0.4.0`**, `pipeseal` delegates all `.pipe` parsing, lowering to `.zir`, static `(dtype, shape, layout, color, domain)` checking, capability-manifest gating, taint tracking, Kani-verified kernel invariants, and deterministic `#![no_std]` Rust/PyO3/C/Wasm workspace generation directly to **`pipeseal-zir` (`tag = "v0.6.0"`)**.
 
 `pipeseal` owns the ONNX compilation and live deployment seam:
 * **ONNX Binary Contract Verification (`src/onnx_bridge.rs`):** Cross-checks every referenced `CapSpec::Onnx` manifest contract against the actual `.onnx` graph's static input/output shapes and dtypes via `onnx-ir` 0.22 before emitting code.
@@ -50,7 +50,7 @@ Every build requires an explicit host-owned `--manifest <host.toml>` (default-de
 
 ```bash
 rustc --version                                                                                      # requires >= 1.95
-RUSTFLAGS="-D warnings" cargo test                                                                   # 10 unit tests + 1 doctest
+RUSTFLAGS="-D warnings" cargo test                                                                   # 13 unit tests + 1 doctest
 cargo run -- inspect examples/mobilenet.pipe --manifest examples/host.toml --mock                    # inspect verified SSA trace
 cargo run -- build examples/mobilenet.pipe --manifest examples/host.toml --out ./out --mock          # emit 4-target workspace
 (cd out/core && RUSTFLAGS="-C target-feature=+simd128" cargo check --target wasm32-unknown-unknown --release)

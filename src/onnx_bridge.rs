@@ -34,6 +34,13 @@ impl OnnxMetadataProvider for MockOnnxProvider {
                 output_shape: vec![4, 1000],
                 output_dtype: DType::F32,
             })
+        } else if path.ends_with("video_cnn3d.onnx") {
+            Ok(OnnxIoMeta {
+                input_shape: vec![1, 3, 4, 32, 32],
+                input_dtype: DType::F32,
+                output_shape: vec![1, 10],
+                output_dtype: DType::F32,
+            })
         } else if path.ends_with("gray_net.onnx") {
             Ok(OnnxIoMeta {
                 input_shape: vec![1, 1, 64, 64],

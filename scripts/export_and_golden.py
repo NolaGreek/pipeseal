@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export static-shape MobileNetV3-Small (N=1 and N=4, opset 17) and golden fixtures."""
+"""Export static-shape MobileNetV3-Small (N=1, N=4) and TinyVideo3DCNN (5D, opset 17) + golden fixtures."""
 import hashlib
 import inspect
 import json
@@ -142,6 +142,68 @@ embed_golden = {
     "l2_path": first_l2_path.name,
 }
 
+# Deterministic seeded 5D 3D-CNN ([1, 3, 4, 32, 32] -> [1, 10]) for live clip & ring-buffer stream parity
+torch.manual_seed(20260601)
+
+
+class TinyVideo3DCNN(torch.nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.conv = torch.nn.Conv3d(3, 8, kernel_size=3, padding=1)
+        self.fc = torch.nn.Linear(8, 10)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = torch.relu(self.conv(x))
+        h = h.mean(dim=4).mean(dim=3).mean(dim=2)
+        return self.fc(h)
+
+
+ONNX_VIDEO_PATH = OUT / "video_cnn3d.onnx"
+vid_model = TinyVideo3DCNN().eval()
+dummy_vid = torch.zeros(1, 3, 4, 32, 32, dtype=torch.float32)
+torch.onnx.export(vid_model, dummy_vid, str(ONNX_VIDEO_PATH), **export_kwargs)
+assert not ONNX_VIDEO_PATH.with_suffix(".onnx.data").exists(), "unexpected external weight file"
+
+vid_frames = [make_pattern(48, 64, 700 + i) for i in range(10)]
+vid_stream_path = OUT / "video_stream_10x48x64.bin"
+vid_stream_path.write_bytes(np.stack(vid_frames, axis=0).tobytes())
+
+
+def eval_video_window(indices):
+    t_list = []
+    for idx_f in indices:
+        res_f = np.asarray(
+            Image.fromarray(vid_frames[idx_f], mode="RGB").resize(
+                (32, 32), resample=Image.Resampling.BILINEAR, reducing_gap=None
+            )
+        )
+        t_list.append((res_f.astype(np.float32) / np.float32(255.0) - MEAN) / STD)
+    thwc = np.stack(t_list, axis=0)
+    ncthw = np.transpose(thwc, (3, 0, 1, 2))[None, ...].astype(np.float32)
+    with torch.no_grad():
+        probs = torch.softmax(vid_model(torch.from_numpy(ncthw)).squeeze(0), dim=0)
+        top3 = torch.topk(probs, k=3)
+    return [
+        {"class_id": int(c), "score": float(s)}
+        for c, s in zip(top3.indices.tolist(), top3.values.tolist())
+    ]
+
+
+video_golden = {
+    "onnx": ONNX_VIDEO_PATH.name,
+    "frames": 10,
+    "clip_frames": 4,
+    "height": 48,
+    "width": 64,
+    "stream_path": vid_stream_path.name,
+    "windows": {
+        "clip_0123": eval_video_window([0, 1, 2, 3]),
+        "clip_1234": eval_video_window([1, 2, 3, 4]),
+        "stride2_0246": eval_video_window([0, 2, 4, 6]),
+        "stride2_2468": eval_video_window([2, 4, 6, 8]),
+    },
+}
+
 GOLDEN_PATH.write_text(
     json.dumps(
         {
@@ -149,8 +211,9 @@ GOLDEN_PATH.write_text(
             "fixtures": fixtures,
             "batch4": batch4_golden,
             "embed": embed_golden,
+            "video": video_golden,
         },
         indent=2,
     )
 )
-print(f"exported {ONNX_PATH}, {ONNX_B4_PATH}, and {GOLDEN_PATH} ({len(fixtures)} single + N=4 batch + L2 embed)")
+print(f"exported {ONNX_PATH}, {ONNX_B4_PATH}, {ONNX_VIDEO_PATH}, and {GOLDEN_PATH} ({len(fixtures)} single + N=4 batch + L2 embed + 5D video)")

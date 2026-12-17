@@ -2,7 +2,7 @@
 //!
 //! All `.pipe` lowering, static `(dtype, shape, layout, color, domain)` checking, capability
 //! gating, taint tracking, and deterministic `#![no_std]` Burn 0.22 + PyO3 0.30 + C ABI +
-//! `wasm-bindgen` SIMD code generation live in `pipeseal-zir` (`v0.5.0`). `pipeseal` adds
+//! `wasm-bindgen` SIMD code generation live in `pipeseal-zir` (`v0.6.0`). `pipeseal` adds
 //! live `onnx-ir` graph contract cross-verification and `burn-onnx` model/weight compilation.
 //!
 //! # Quick Start
@@ -377,5 +377,68 @@ mod tests {
         assert!(ws.files["bindings/python/src/lib.rs"].contains("-> PyResult<Vec<f32>>"));
         assert!(ws.files["bindings/wasm/src/lib.rs"].contains("-> Result<Vec<f32>, JsValue>"));
         assert!(ws.files["bindings/c/src/lib.rs"].contains("out_buf: *mut f32"));
+    }
+
+    const VIDEO_MANIFEST: &str = include_str!("../examples/video_host.toml");
+    const VIDEO_PIPE: &str = include_str!("../examples/video_cnn3d.pipe");
+    const VIDEO_EMBED_MANIFEST: &str = include_str!("../examples/video_embed_host.toml");
+    const VIDEO_EMBED_PIPE: &str = include_str!("../examples/video_embed.pipe");
+
+    #[test]
+    fn video_cnn3d_pipe_verifies_rank5_onnx_contract_and_emits_stream_workspace() {
+        let report =
+            verify_and_check_onnx(VIDEO_PIPE, VIDEO_MANIFEST, true, &MockOnnxProvider).unwrap();
+        assert_eq!(report.inferred_pipeline_name, "classify_video");
+        assert_eq!(report.onnx_paths, vec!["fixtures/video_cnn3d.onnx"]);
+
+        let ws = build_workspace_files(
+            VIDEO_PIPE,
+            VIDEO_MANIFEST,
+            true,
+            None,
+            None,
+            &MockOnnxProvider,
+        )
+        .unwrap();
+        let gen = &ws.files["core/src/generated.rs"];
+        assert!(gen.contains("pub const CLIP_FRAMES: usize = 4;"));
+        assert!(gen.contains("Tensor::<5>::from_data(TensorData::new(r_4, [1, 3, 4, 32, 32]), &self.device)"));
+        assert!(gen.contains("pub struct ZirVideoStream"));
+        assert!(ws.files["bindings/python/src/lib.rs"].contains("struct ClassifyVideoStreamSession"));
+        assert!(ws.files["bindings/wasm/src/lib.rs"].contains("pub struct WasmClassifyVideoStreamSession"));
+        assert!(ws.files["bindings/c/src/lib.rs"].contains("classify_video_stream_push_frame"));
+    }
+
+    #[test]
+    fn video_embed_pipe_with_sample_frames_emits_f32_stream_workspace() {
+        let ws = build_workspace_files(
+            VIDEO_EMBED_PIPE,
+            VIDEO_EMBED_MANIFEST,
+            true,
+            None,
+            None,
+            &MockOnnxProvider,
+        )
+        .unwrap();
+        let gen = &ws.files["core/src/generated.rs"];
+        assert!(gen.contains("rt::sample_frames_thwc_u8(&r_0, 8, 4, height, width, 3)?"));
+        assert!(gen.contains("rt::l2_norm_1d(&r_8)?"));
+        assert!(gen.contains("rt::sanitize_finite_vec(r_9, 10)?"));
+        assert!(ws.files["bindings/python/src/lib.rs"].contains("-> PyResult<Option<Vec<f32>>>"));
+        assert!(ws.files["bindings/wasm/src/lib.rs"].contains("pub struct WasmEmbedVideoStreamSession"));
+        assert!(ws.files["bindings/c/src/lib.rs"].contains("embed_video_stream_push_frame"));
+        assert!(ws.files["bindings/c/src/lib.rs"].contains("out_buf: *mut f32"));
+    }
+
+    #[test]
+    fn rejects_rank5_video_onnx_shape_mismatch() {
+        let bad_manifest = VIDEO_MANIFEST.replace("f32[1,3,4,32,32]", "f32[1,3,8,32,32]");
+        let bad_pipe = VIDEO_PIPE
+            .replace("[1, 3, 4, 32, 32]", "[1, 3, 8, 32, 32]")
+            .replace("[4, H, W, 3]", "[8, H, W, 3]");
+        let bad_manifest = bad_manifest.replace("u8[4,H,W,3]", "u8[8,H,W,3]");
+        let err =
+            verify_and_check_onnx(&bad_pipe, &bad_manifest, true, &MockOnnxProvider).unwrap_err();
+        assert_eq!(err.code, "E_ONNX_CONTRACT");
     }
 }

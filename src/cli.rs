@@ -214,7 +214,7 @@ pub fn run() {
             let model_stem: Option<String> = if !cli.use_mock && !report.onnx_paths.is_empty() {
                 if report.onnx_paths.len() != 1 {
                     eprintln!(
-                        "error: v0.3.0 build currently supports single-ONNX workspaces, got {}",
+                        "error: v0.4.0 build currently supports single-ONNX workspaces, got {}",
                         report.onnx_paths.len()
                     );
                     process::exit(1);

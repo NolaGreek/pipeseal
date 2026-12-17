@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-placeholder cross-target, run_batch, static batch4, and L2-norm golden parity verifier."""
+"""Zero-placeholder cross-target, run_batch, static batch4, L2-norm, and 5D video stream parity verifier."""
 import argparse
 import ctypes
 import json
@@ -79,7 +79,84 @@ def main():
     ap.add_argument("--bpk-batch4", type=Path, default=None)
     ap.add_argument("--out-embed", type=Path, default=None)
     ap.add_argument("--bpk-embed", type=Path, default=None)
+    ap.add_argument("--out-video", type=Path, default=None)
+    ap.add_argument("--bpk-video", type=Path, default=None)
+    ap.add_argument("--video-pyo3-only", action="store_true")
     args = ap.parse_args()
+
+    if args.video_pyo3_only:
+        assert args.bpk_video and args.bpk_video.exists(), "missing --bpk-video for --video-pyo3-only"
+        import pipeline  # installed out_video/bindings/python wheel
+        vg = GOLDEN["video"]
+        stream_raw = (FIXTURES / vg["stream_path"]).read_bytes()
+        h, w = vg["height"], vg["width"]
+        frame_len = h * w * 3
+        frames = [stream_raw[i * frame_len : (i + 1) * frame_len] for i in range(vg["frames"])]
+        vbpk = args.bpk_video.read_bytes()
+
+        # 1. Direct 4-frame clip via pipeline.classify_video & ClassifyVideoSession
+        clip_0123 = b"".join(frames[0:4])
+        direct = [{"class_id": int(c), "score": float(s)} for c, s in pipeline.classify_video(clip_0123, h, w, vbpk)]
+        sess_clip = pipeline.ClassifyVideoSession(vbpk)
+        direct_sess = [{"class_id": int(c), "score": float(s)} for c, s in sess_clip.run(clip_0123, h, w)]
+        assert direct == direct_sess
+        assert [x["class_id"] for x in direct] == [x["class_id"] for x in vg["windows"]["clip_0123"]]
+        max_v_drift = max_drift(direct, vg["windows"]["clip_0123"])
+        assert max_v_drift < 1e-4
+
+        # 2. Stateful ClassifyVideoStreamSession (stride=1): warmup, error guards without state mutation, bit-exact stream==clip, wraparound, reset
+        st1 = pipeline.ClassifyVideoStreamSession(vbpk, frame_stride=1)
+        assert not st1.is_ready() and st1.buffered_frames() == 0
+        for idx in range(3):
+            assert st1.push_frame(frames[idx], h, w) is None
+            assert not st1.is_ready() and st1.buffered_frames() == idx + 1
+
+        # Invalid length and mid-stream dimension change must raise ValueError WITHOUT mutating buffered_frames
+        for bad_px, bh, bw in [(b"\x00" * 10, h, w), (b"\x00" * (32 * 32 * 3), 32, 32)]:
+            raised = False
+            try:
+                st1.push_frame(bad_px, bh, bw)
+            except ValueError:
+                raised = True
+            assert raised, "expected ValueError on bad frame length / mid-stream dim change"
+        assert st1.buffered_frames() == 3
+
+        out_f3 = st1.push_frame(frames[3], h, w)
+        assert out_f3 is not None and st1.is_ready() and st1.buffered_frames() == 4
+        got_0123 = [{"class_id": int(c), "score": float(s)} for c, s in out_f3]
+        assert got_0123 == direct, "PyO3 stream_0123 must be bit-identical to direct clip"
+
+        out_f4 = st1.push_frame(frames[4], h, w)
+        assert out_f4 is not None
+        got_1234 = [{"class_id": int(c), "score": float(s)} for c, s in out_f4]
+        assert [x["class_id"] for x in got_1234] == [x["class_id"] for x in vg["windows"]["clip_1234"]]
+        max_v_drift = max(max_v_drift, max_drift(got_1234, vg["windows"]["clip_1234"]))
+
+        st1.reset()
+        assert not st1.is_ready() and st1.buffered_frames() == 0
+
+        # 3. Stateful ClassifyVideoStreamSession (stride=2) across all 10 frames
+        st2 = pipeline.ClassifyVideoStreamSession(vbpk, frame_stride=2)
+        emitted = []
+        for idx, fr in enumerate(frames):
+            res = st2.push_frame(fr, h, w)
+            if res is not None:
+                emitted.append((idx, [{"class_id": int(c), "score": float(s)} for c, s in res]))
+        assert [i for i, _ in emitted] == [6, 8], f"expected stride=2 emissions at [6, 8], got {[i for i, _ in emitted]}"
+        for label, (_, got) in zip(["stride2_0246", "stride2_2468"], emitted):
+            assert [x["class_id"] for x in got] == [x["class_id"] for x in vg["windows"][label]]
+            max_v_drift = max(max_v_drift, max_drift(got, vg["windows"][label]))
+        assert max_v_drift < 1e-4
+
+        print(json.dumps({
+            "video_pyo3": {
+                "status": "pass",
+                "clip_stream_bit_exact": True,
+                "stride2_emit_frames": [6, 8],
+                "max_golden_drift": round(max_v_drift, 9),
+            }
+        }, indent=2))
+        return
 
     targets = [t.strip() for t in args.targets.split(",") if t.strip()]
     assert targets, "must specify at least one target"
@@ -288,6 +365,150 @@ def main():
             "c_golden_drift": round(c_drift, 7),
             "wasm_golden_drift": round(w_drift, 7),
             "c_vs_wasm_drift": round(cw_drift, 7),
+        }
+
+    if args.out_video and args.bpk_video:
+        vg = GOLDEN["video"]
+        stream_path = FIXTURES / vg["stream_path"]
+        stream_raw = stream_path.read_bytes()
+        vh, vw = vg["height"], vg["width"]
+        frame_len = vh * vw * 3
+        vframes = [stream_raw[i * frame_len : (i + 1) * frame_len] for i in range(vg["frames"])]
+        vbpk = args.bpk_video.read_bytes()
+
+        # 1. Native C ABI direct clip + stateful ring-buffer stream (stride=1 & stride=2)
+        ext = {"Linux": ".so", "Darwin": ".dylib", "Windows": ".dll"}[platform.system()]
+        prefix = "" if platform.system() == "Windows" else "lib"
+        lib_v = ctypes.CDLL(str(args.out_video / "target" / "release" / f"{prefix}pipeline_c{ext}"))
+        u8p = ctypes.POINTER(ctypes.c_uint8)
+        lib_v.classify_video_c.argtypes = [
+            u8p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+            u8p, ctypes.c_size_t, ctypes.POINTER(CPrediction), ctypes.c_size_t,
+        ]
+        lib_v.classify_video_c.restype = ctypes.c_ssize_t
+        lib_v.classify_video_stream_create.argtypes = [u8p, ctypes.c_size_t, ctypes.c_size_t]
+        lib_v.classify_video_stream_create.restype = ctypes.c_void_p
+        lib_v.classify_video_stream_push_frame.argtypes = [
+            ctypes.c_void_p, u8p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+            ctypes.POINTER(CPrediction), ctypes.c_size_t,
+        ]
+        lib_v.classify_video_stream_push_frame.restype = ctypes.c_ssize_t
+        lib_v.classify_video_stream_buffered_frames.argtypes = [ctypes.c_void_p]
+        lib_v.classify_video_stream_buffered_frames.restype = ctypes.c_size_t
+        lib_v.classify_video_stream_reset.argtypes = [ctypes.c_void_p]
+        lib_v.classify_video_stream_reset.restype = None
+        lib_v.classify_video_stream_free.argtypes = [ctypes.c_void_p]
+        lib_v.classify_video_stream_free.restype = None
+
+        clip_0123 = b"".join(vframes[0:4])
+        c_clip_buf = (ctypes.c_uint8 * len(clip_0123)).from_buffer_copy(clip_0123)
+        c_bpk_buf = (ctypes.c_uint8 * len(vbpk)).from_buffer_copy(vbpk)
+        c_out = (CPrediction * 3)()
+        n_direct = lib_v.classify_video_c(c_clip_buf, len(clip_0123), vh, vw, c_bpk_buf, len(vbpk), c_out, 3)
+        assert n_direct == 3, f"classify_video_c failed with {n_direct}"
+        c_direct = [{"class_id": int(c_out[i].class_id), "score": float(c_out[i].score)} for i in range(3)]
+        assert [x["class_id"] for x in c_direct] == [x["class_id"] for x in vg["windows"]["clip_0123"]]
+        c_v_drift = max_drift(c_direct, vg["windows"]["clip_0123"])
+
+        # C ABI stream stride=1
+        st1 = lib_v.classify_video_stream_create(c_bpk_buf, len(vbpk), 1)
+        assert st1, "classify_video_stream_create failed"
+        try:
+            for idx in range(3):
+                fbuf = (ctypes.c_uint8 * frame_len).from_buffer_copy(vframes[idx])
+                rc = lib_v.classify_video_stream_push_frame(st1, fbuf, frame_len, vh, vw, c_out, 3)
+                assert rc == 0 and lib_v.classify_video_stream_buffered_frames(st1) == idx + 1
+            # Mid-stream bad dim must fail with -2 without mutating buffered_frames
+            bad_dim_buf = (ctypes.c_uint8 * (32 * 32 * 3))()
+            assert lib_v.classify_video_stream_push_frame(st1, bad_dim_buf, 32 * 32 * 3, 32, 32, c_out, 3) == -2
+            assert lib_v.classify_video_stream_buffered_frames(st1) == 3
+
+            f3 = (ctypes.c_uint8 * frame_len).from_buffer_copy(vframes[3])
+            assert lib_v.classify_video_stream_push_frame(st1, f3, frame_len, vh, vw, c_out, 3) == 3
+            c_stream_0123 = [{"class_id": int(c_out[i].class_id), "score": float(c_out[i].score)} for i in range(3)]
+            assert c_stream_0123 == c_direct
+
+            f4 = (ctypes.c_uint8 * frame_len).from_buffer_copy(vframes[4])
+            assert lib_v.classify_video_stream_push_frame(st1, f4, frame_len, vh, vw, c_out, 3) == 3
+            c_stream_1234 = [{"class_id": int(c_out[i].class_id), "score": float(c_out[i].score)} for i in range(3)]
+            assert [x["class_id"] for x in c_stream_1234] == [x["class_id"] for x in vg["windows"]["clip_1234"]]
+            c_v_drift = max(c_v_drift, max_drift(c_stream_1234, vg["windows"]["clip_1234"]))
+
+            lib_v.classify_video_stream_reset(st1)
+            assert lib_v.classify_video_stream_buffered_frames(st1) == 0
+        finally:
+            lib_v.classify_video_stream_free(st1)
+
+        # C ABI stream stride=2
+        st2 = lib_v.classify_video_stream_create(c_bpk_buf, len(vbpk), 2)
+        assert st2
+        c_s2_windows = {}
+        try:
+            for idx, fr in enumerate(vframes):
+                fbuf = (ctypes.c_uint8 * frame_len).from_buffer_copy(fr)
+                rc = lib_v.classify_video_stream_push_frame(st2, fbuf, frame_len, vh, vw, c_out, 3)
+                if rc > 0:
+                    assert rc == 3
+                    c_s2_windows[idx] = [{"class_id": int(c_out[i].class_id), "score": float(c_out[i].score)} for i in range(3)]
+        finally:
+            lib_v.classify_video_stream_free(st2)
+        assert sorted(c_s2_windows.keys()) == [6, 8]
+        for f_idx, label in [(6, "stride2_0246"), (8, "stride2_2468")]:
+            assert [x["class_id"] for x in c_s2_windows[f_idx]] == [x["class_id"] for x in vg["windows"][label]]
+            c_v_drift = max(c_v_drift, max_drift(c_s2_windows[f_idx], vg["windows"][label]))
+        assert c_v_drift < 1e-4
+
+        # 2. Wasm SIMD direct clip + WasmClassifyVideoStreamSession (stride=1 & stride=2)
+        wasm_v_pkg = args.out_video / "bindings" / "wasm" / "pkg"
+        js_vid = (
+            "const fs=require('fs'); const m=require(process.argv[1]);"
+            "const stream=fs.readFileSync(process.argv[2]); const bpk=fs.readFileSync(process.argv[3]);"
+            "const h=Number(process.argv[4]), w=Number(process.argv[5]), fl=h*w*3;"
+            "const frames=[]; for(let i=0;i<10;i++) frames.push(stream.subarray(i*fl,(i+1)*fl));"
+            "const toArr=(xs)=>{const o=xs.map(p=>({class_id:p.class_id,score:p.score})); xs.forEach(p=>p.free()); return o;};"
+            "const direct=toArr(m.classify_video(stream.subarray(0,4*fl), h, w, bpk));"
+            "const s1=new m.WasmClassifyVideoStreamSession(bpk, 1);"
+            "if(s1.is_ready() || s1.buffered_frames()!==0) throw new Error('bad init');"
+            "for(let i=0;i<3;i++){ const r=toArr(s1.push_frame(frames[i],h,w)); if(r.length!==0 || s1.is_ready() || s1.buffered_frames()!==i+1) throw new Error('bad warmup'); }"
+            "let threw=false; try{ s1.push_frame(new Uint8Array(32*32*3), 32, 32); }catch(e){ threw=true; }"
+            "if(!threw || s1.buffered_frames()!==3) throw new Error('dim guard mutated state');"
+            "const w0123=toArr(s1.push_frame(frames[3],h,w));"
+            "if(!s1.is_ready() || s1.buffered_frames()!==4) throw new Error('not ready');"
+            "const w1234=toArr(s1.push_frame(frames[4],h,w));"
+            "s1.reset(); if(s1.is_ready() || s1.buffered_frames()!==0) throw new Error('bad reset'); s1.free();"
+            "const s2=new m.WasmClassifyVideoStreamSession(bpk, 2); const s2out={};"
+            "for(let i=0;i<10;i++){ const r=toArr(s2.push_frame(frames[i],h,w)); if(r.length>0) s2out[i]=r; }"
+            "s2.free();"
+            "console.log(JSON.stringify({direct, w0123, w1234, s2out}));"
+        )
+        proc = subprocess.run(
+            ["node", "-e", js_vid, str(wasm_v_pkg.resolve()), str(stream_path), str(args.bpk_video), str(vh), str(vw)],
+            capture_output=True, text=True, check=True,
+        )
+        wv = json.loads(proc.stdout)
+        assert wv["w0123"] == wv["direct"], "Wasm stream_0123 must be bit-identical to direct clip"
+        assert sorted(int(k) for k in wv["s2out"].keys()) == [6, 8]
+        w_v_drift = max(
+            max_drift(wv["w0123"], vg["windows"]["clip_0123"]),
+            max_drift(wv["w1234"], vg["windows"]["clip_1234"]),
+            max_drift(wv["s2out"]["6"], vg["windows"]["stride2_0246"]),
+            max_drift(wv["s2out"]["8"], vg["windows"]["stride2_2468"]),
+        )
+        cw_v_drift = max(
+            max_drift(c_direct, wv["direct"]),
+            max_drift(c_stream_1234, wv["w1234"]),
+            max_drift(c_s2_windows[6], wv["s2out"]["6"]),
+            max_drift(c_s2_windows[8], wv["s2out"]["8"]),
+        )
+        assert w_v_drift < 1e-4 and cw_v_drift < 1e-5
+        report["video_cnn3d_stream"] = {
+            "status": "pass",
+            "targets": ["c", "wasm"],
+            "clip_stream_bit_exact": True,
+            "stride2_emit_frames": [6, 8],
+            "c_golden_drift": round(c_v_drift, 9),
+            "wasm_golden_drift": round(w_v_drift, 9),
+            "c_vs_wasm_drift": round(cw_v_drift, 9),
         }
 
     print(json.dumps(report, indent=2))
