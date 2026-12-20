@@ -1,0 +1,194 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version label for dry-run artifacts (e.g. v0.4.1)"
+        required: false
+        default: "dry-run"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive_ext: tar.gz
+            bin_ext: ""
+            cross: false
+          - target: aarch64-apple-darwin
+            os: macos-26
+            archive_ext: tar.gz
+            bin_ext: ""
+            cross: false
+          - target: x86_64-apple-darwin
+            os: macos-26
+            archive_ext: tar.gz
+            bin_ext: ""
+            cross: true
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive_ext: zip
+            bin_ext: ".exe"
+            cross: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Show Rust toolchain version
+        run: rustc --version
+      - name: Compute release archive filename
+        id: meta
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME}"
+          else
+            VERSION="${INPUT_TAG:-dry-run}"
+          fi
+          echo "archive_file=pipeseal-${VERSION}-${TARGET}.${ARCHIVE_EXT}" >> "$GITHUB_OUTPUT"
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+      - name: Build pure-Rust default release binary (warnings denied)
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Smoke-test native Unix binary (allow + deny --mock)
+        if: runner.os != 'Windows' && !matrix.cross
+        shell: bash
+        run: |
+          BIN="target/${{ matrix.target }}/release/pipeseal"
+          "$BIN" check examples/mobilenet.pipe --manifest examples/host.toml --mock
+          "$BIN" inspect examples/video_cnn3d.pipe --manifest examples/video_host.toml --mock
+          rm -rf /tmp/pipeseal_smoke_out
+          "$BIN" build examples/mobilenet.pipe --manifest examples/host.toml --out /tmp/pipeseal_smoke_out --mock
+          test -f /tmp/pipeseal_smoke_out/core/src/lib.rs
+          rm -rf /tmp/pipeseal_smoke_out
+          if ERR=$("$BIN" check examples/mobilenet_broken_domain.pipe --manifest examples/host.toml --mock 2>&1); then
+            echo "expected mobilenet_broken_domain.pipe to fail" >&2
+            exit 1
+          fi
+          echo "$ERR" | grep -q "E_DOMAIN_MISMATCH"
+          if ERR=$("$BIN" check examples/mobilenet_unsanitized.pipe --manifest examples/host.toml --mock 2>&1); then
+            echo "expected mobilenet_unsanitized.pipe to fail" >&2
+            exit 1
+          fi
+          echo "$ERR" | grep -q "E_TAINT_LEAK"
+      - name: Verify cross-compiled macOS x86_64 binary architecture
+        if: matrix.cross
+        shell: bash
+        run: |
+          BIN="target/${{ matrix.target }}/release/pipeseal"
+          test -x "$BIN"
+          file "$BIN"
+          file "$BIN" | grep -q "x86_64"
+      - name: Smoke-test native Windows binary (allow + deny --mock)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = "target\${{ matrix.target }}\release\pipeseal.exe"
+          & $bin check examples\mobilenet.pipe --manifest examples\host.toml --mock
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $bin inspect examples\video_cnn3d.pipe --manifest examples\video_host.toml --mock
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $smokeOut = Join-Path $env:TEMP "pipeseal_smoke_out"
+          if (Test-Path $smokeOut) { Remove-Item -Recurse -Force $smokeOut }
+          & $bin build examples\mobilenet.pipe --manifest examples\host.toml --out $smokeOut --mock
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Test-Path (Join-Path $smokeOut "core\src\lib.rs"))) {
+            Write-Error "expected generated core\src\lib.rs"
+            exit 1
+          }
+          Remove-Item -Recurse -Force $smokeOut
+          $errDomain = (& $bin check examples\mobilenet_broken_domain.pipe --manifest examples\host.toml --mock 2>&1 | Out-String)
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error "expected mobilenet_broken_domain.pipe to fail"
+            exit 1
+          }
+          if ($errDomain -notmatch "E_DOMAIN_MISMATCH") {
+            Write-Error "expected E_DOMAIN_MISMATCH, got: $errDomain"
+            exit 1
+          }
+          $errTaint = (& $bin check examples\mobilenet_unsanitized.pipe --manifest examples\host.toml --mock 2>&1 | Out-String)
+          if ($LASTEXITCODE -eq 0) {
+            Write-Error "expected mobilenet_unsanitized.pipe to fail"
+            exit 1
+          }
+          if ($errTaint -notmatch "E_TAINT_LEAK") {
+            Write-Error "expected E_TAINT_LEAK, got: $errTaint"
+            exit 1
+          }
+          exit 0
+      - name: Package Unix tar.gz archive
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p dist/stage
+          cp "target/${{ matrix.target }}/release/pipeseal" dist/stage/pipeseal
+          cp LICENSE-MIT LICENSE-APACHE dist/stage/
+          cp -R examples dist/stage/examples
+          tar -C dist/stage -czf "dist/${{ steps.meta.outputs.archive_file }}" pipeseal LICENSE-MIT LICENSE-APACHE examples
+      - name: Package Windows zip archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\stage | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\pipeseal.exe" dist\stage\pipeseal.exe
+          Copy-Item LICENSE-MIT, LICENSE-APACHE dist\stage\
+          Copy-Item -Recurse examples dist\stage\examples
+          Compress-Archive -Path dist\stage\* -DestinationPath "dist\${{ steps.meta.outputs.archive_file }}" -Force
+      - name: Upload single-file release archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/${{ steps.meta.outputs.archive_file }}
+          name: release-${{ matrix.target }}
+          if-no-files-found: error
+
+  publish:
+    name: Checksums & GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all 4 platform archives
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate and verify SHA256SUMS
+        shell: bash
+        run: |
+          cd dist
+          ls -la
+          sha256sum pipeseal-* | sort -k 2 > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 4
+          sha256sum -c SHA256SUMS
+      - name: Publish GitHub Release with binaries and SHA256SUMS
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v3
+        with:
+          working_directory: dist
+          files: |
+            pipeseal-*.tar.gz
+            pipeseal-*.zip
+            SHA256SUMS
+          fail_on_unmatched_files: true
