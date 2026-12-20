@@ -5,7 +5,7 @@
 Thin ONNX-bridge (`onnx-ir` + `burn-onnx` 0.22), 4-target build driver, and live cross-target parity/benchmark harness over the verified **[`pipeseal-zir`](https://github.com/NolaGreek/pipeseal-zir)** (`v0.6.0`) compiler backend (`#![forbid(unsafe_code)]`).
 
 > **Ecosystem Overview**
-> - **[`pipeseal`](https://github.com/NolaGreek/pipeseal) (`v0.4.0`):** User-facing Python-syntax DSL for ML inference pipelines (compiles via `pipeseal-zir`).
+> - **[`pipeseal`](https://github.com/NolaGreek/pipeseal) (`v0.4.1`):** User-facing Python-syntax DSL for ML inference pipelines (compiles via `pipeseal-zir`).
 > - **[`pipeseal-zir`](https://github.com/NolaGreek/pipeseal-zir) (`v0.6.0`):** Zero-dependency Rust SSA compiler, static verifier, Kani-proved core, and 4-target code generator powering `pipeseal`.
 > - **[`zir-agent`](https://github.com/NolaGreek/zir-agent) (`v1.3.0`):** Independent, standalone AI-agent 2-axis IFC security gate, 3-lock `SessionState`, and MCP policy proxy built with the same formal-verification approach.
 
@@ -51,7 +51,32 @@ pipeline classify(
 
 Every build requires an explicit host-owned `--manifest <host.toml>` (default-deny). Omitting `scale_unit()` fails with `E_DOMAIN_MISMATCH`, and omitting `sanitize(...)` against a `require_taint = "Clean"` sink fails honestly with `E_TAINT_LEAK`.
 
-## Quickstart
+## 30-Second Quickstart (Pre-Built Binaries)
+
+Download a pre-built archive for Linux (`x86_64`), macOS (`aarch64` / `x86_64`), or Windows (`x86_64`) from [GitHub Releases](https://github.com/NolaGreek/pipeseal/releases/latest) along with `SHA256SUMS`. Each archive bundles the standalone pure-Rust `pipeseal` CLI, licenses, and `examples/` so you can verify, inspect, and emit 4-target workspaces (`--mock`) immediately without cloning the repo or installing Rust:
+
+```bash
+# Example: Linux x86_64 (swap target for aarch64-apple-darwin or x86_64-apple-darwin)
+curl -fsSLO https://github.com/NolaGreek/pipeseal/releases/download/v0.4.1/pipeseal-v0.4.1-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/NolaGreek/pipeseal/releases/download/v0.4.1/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS   # on macOS: grep aarch64-apple-darwin SHA256SUMS | shasum -a 256 -c -
+tar -xzf pipeseal-v0.4.1-x86_64-unknown-linux-gnu.tar.gz
+
+# Verify valid pipelines and confirm domain/taint violations fail closed (exit 1)
+./pipeseal check examples/mobilenet.pipe --manifest examples/host.toml --mock
+./pipeseal inspect examples/video_cnn3d.pipe --manifest examples/video_host.toml --mock
+./pipeseal check examples/mobilenet_broken_domain.pipe --manifest examples/host.toml --mock   # E_DOMAIN_MISMATCH
+./pipeseal check examples/mobilenet_unsanitized.pipe --manifest examples/host.toml --mock     # E_TAINT_LEAK
+./pipeseal build examples/mobilenet.pipe --manifest examples/host.toml --out ./out --mock
+```
+
+> **Unsigned binary notice & live ONNX compilation (`--features onnx`):** Pre-built release binaries are pure-Rust default builds (`default = []`, zero native C libraries) and are currently unsigned, so macOS Gatekeeper or Windows SmartScreen may prompt on first launch. For live `.onnx` graph inspection (`onnx-ir`) and Burn 0.22 weight compilation (`burn-onnx`), install from source with Rust >= 1.95:
+>
+> ```bash
+> cargo install --git https://github.com/NolaGreek/pipeseal --tag v0.4.1 --features onnx
+> ```
+
+## Building & Testing From Source
 
 ```bash
 rustc --version                                                                                      # requires >= 1.95
