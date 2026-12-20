@@ -4,6 +4,11 @@
 
 Thin ONNX-bridge (`onnx-ir` + `burn-onnx` 0.22), 4-target build driver, and live cross-target parity/benchmark harness over the verified **[`pipeseal-zir`](https://github.com/NolaGreek/pipeseal-zir)** (`v0.6.0`) compiler backend (`#![forbid(unsafe_code)]`).
 
+> **Ecosystem Overview**
+> - **[`pipeseal`](https://github.com/NolaGreek/pipeseal) (`v0.4.0`):** User-facing Python-syntax DSL for ML inference pipelines (compiles via `pipeseal-zir`).
+> - **[`pipeseal-zir`](https://github.com/NolaGreek/pipeseal-zir) (`v0.6.0`):** Zero-dependency Rust SSA compiler, static verifier, Kani-proved core, and 4-target code generator powering `pipeseal`.
+> - **[`zir-agent`](https://github.com/NolaGreek/zir-agent) (`v1.3.0`):** Independent, standalone AI-agent 2-axis IFC security gate, 3-lock `SessionState`, and MCP policy proxy built with the same formal-verification approach.
+
 ## Architecture (v0.4.0 — Unified Backend)
 
 As of **`v0.4.0`**, `pipeseal` delegates all `.pipe` parsing, lowering to `.zir`, static `(dtype, shape, layout, color, domain)` checking, capability-manifest gating, taint tracking, Kani-verified kernel invariants, and deterministic `#![no_std]` Rust/PyO3/C/Wasm workspace generation directly to **`pipeseal-zir` (`tag = "v0.6.0"`)**.
